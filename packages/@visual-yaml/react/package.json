@@ -1,0 +1,49 @@
+{
+  "name": "@visual-yaml/react",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "React components for visual-yaml — the visual YAML editor. Schema-aware, comment-preserving, embeddable.",
+  "keywords": [
+    "yaml",
+    "editor",
+    "react",
+    "tree",
+    "visual"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{ts,tsx}\""
+  },
+  "dependencies": {
+    "@visual-yaml/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@internal/ui": "workspace:*",
+    "@types/react": "^19.2.14",
+    "react": "^19.2.4",
+    "tsup": "^8.5.1",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  }
+}
