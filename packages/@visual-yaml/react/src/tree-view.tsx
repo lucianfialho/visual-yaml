@@ -1,184 +1,305 @@
-import { useMemo, useCallback, useRef, useEffect } from "react";
-import type { TreeNode } from "@visual-yaml/core";
+import { useState, useMemo, useRef, useCallback, useEffect } from "react";
+import type { TreeNode, NodeType } from "@visual-yaml/core";
 import {
-  getVisibleNodes,
-  getDisplayKey,
-  getDisplayValue,
-  getValueColor,
-} from "@internal/ui";
+  removeNode,
+  duplicateNode,
+  changeType,
+  toValue,
+} from "@visual-yaml/core";
 import { useStudio } from "./context";
+import { ContextMenu, type ContextMenuEntry } from "./context-menu";
+import { getDisplayKey, getVisibleNodes } from "@internal/ui";
+import { deleteSelectedNodes, computeSelectAllIds } from "./selection-utils";
+import {
+  useDragDrop,
+  setMultiDragImage,
+  type DragState,
+} from "./use-drag-drop";
 
-export interface TreeViewProps {
-  className?: string;
-}
-
-function NodeRow({
-  node,
-  depth,
-  isExpanded,
-  isFocused,
-  isSelected,
-  isSearchMatch,
-  onToggle,
-  onSelect,
-  onDrillDown,
-}: {
+interface TreeNodeRowProps {
   node: TreeNode;
   depth: number;
-  isExpanded: boolean;
+  dragState: DragState;
+  showValues: boolean;
+  showCounts: boolean;
   isFocused: boolean;
-  isSelected: boolean;
-  isSearchMatch: boolean;
-  onToggle: () => void;
-  onSelect: (e: React.MouseEvent) => void;
-  onDrillDown: () => void;
-}) {
-  const { state } = useStudio();
-  const hasChildren = node.type === "object" || node.type === "array";
-  const displayKey = getDisplayKey(node, state.tree);
-  const indent = depth * 16;
+  onSelectRange: (nodeId: string) => void;
+  onDragStart: (nodeId: string) => void;
+  onDragOver: (nodeId: string, position: "before" | "after") => void;
+  onDragEnd: () => void;
+  onDrop: () => void;
+  onContextMenu: (e: React.MouseEvent, node: TreeNode) => void;
+}
+
+function TreeNodeRow({
+  node,
+  depth,
+  dragState,
+  showValues,
+  showCounts,
+  isFocused,
+  onSelectRange,
+  onDragStart,
+  onDragOver,
+  onDragEnd,
+  onDrop,
+  onContextMenu,
+}: TreeNodeRowProps) {
+  const { state, actions } = useStudio();
+  const isSelected = state.selectedNodeIds.has(node.id);
+  const isExpanded = state.expandedNodeIds.has(node.id);
+  const isContainer = node.type === "object" || node.type === "array";
+  const [hovered, setHovered] = useState(false);
+  const isRoot = node.parentId === null;
+  const isSearchMatch = state.searchMatchNodeIds.has(node.id);
+  const isActiveMatch =
+    state.searchMatches.length > 0 &&
+    state.searchMatches[state.searchMatchIndex]?.nodeId === node.id;
+
+  const isDragTarget = dragState.dropTargetNodeId === node.id;
+  const isDraggedNode = dragState.draggedNodeIds.has(node.id);
+
+  function displayNodeValue(): string {
+    if (isContainer) {
+      return node.type === "array"
+        ? `[${node.children.length}]`
+        : `{${node.children.length}}`;
+    }
+    if (node.value === null) return "null";
+    if (typeof node.value === "string") return node.value;
+    return String(node.value);
+  }
+
+  function handleDragOverEvent(e: React.DragEvent) {
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    const position = e.clientY < midY ? "before" : "after";
+    onDragOver(node.id, position);
+  }
+
+  let borderTopColor = "transparent";
+  let borderBottomColor = "transparent";
+  if (isDragTarget && dragState.dropPosition === "before") {
+    borderTopColor = "var(--vy-accent, #007acc)";
+  } else if (isDragTarget && dragState.dropPosition === "after") {
+    borderBottomColor = "var(--vy-accent, #007acc)";
+  }
 
   return (
-    <div
-      role="treeitem"
-      aria-selected={isSelected}
-      aria-expanded={hasChildren ? isExpanded : undefined}
-      data-node-id={node.id}
-      onClick={onSelect}
-      onDoubleClick={hasChildren ? onDrillDown : undefined}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        paddingLeft: indent + 8,
-        paddingRight: 8,
-        height: 26,
-        cursor: "pointer",
-        fontSize: 13,
-        fontFamily: "var(--vy-font, monospace)",
-        backgroundColor: isFocused
-          ? "var(--vy-bg-selected, #2a5a1e)"
-          : isSelected
-            ? "var(--vy-bg-selected-muted, #2a2d2e)"
-            : isSearchMatch
-              ? "var(--vy-bg-match, #3a3520)"
-              : "transparent",
-        color: "var(--vy-text, #cccccc)",
-        userSelect: "none",
-        whiteSpace: "nowrap",
-        overflow: "hidden",
-      }}
-      onMouseEnter={(e) => {
-        if (!isFocused && !isSelected) {
-          (e.currentTarget as HTMLElement).style.backgroundColor =
-            "var(--vy-bg-hover, #2a2d2e)";
-        }
-      }}
-      onMouseLeave={(e) => {
-        if (!isFocused && !isSelected && !isSearchMatch) {
-          (e.currentTarget as HTMLElement).style.backgroundColor =
-            "transparent";
-        }
-      }}
-    >
-      {/* Expand/collapse toggle */}
-      <span
+    <>
+      <div
+        role="treeitem"
+        aria-selected={isSelected}
+        aria-expanded={isContainer ? isExpanded : undefined}
         onClick={(e) => {
-          e.stopPropagation();
-          onToggle();
+          if (e.shiftKey) {
+            onSelectRange(node.id);
+          } else if (e.metaKey || e.ctrlKey) {
+            actions.toggleNodeSelection(node.id);
+          } else {
+            actions.selectAndDrillDown(node.id);
+          }
         }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onContextMenu={(e) => onContextMenu(e, node)}
+        draggable={!isRoot}
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = "move";
+          if (
+            state.selectedNodeIds.size > 1 &&
+            state.selectedNodeIds.has(node.id)
+          ) {
+            setMultiDragImage(e, state.selectedNodeIds.size);
+          }
+          onDragStart(node.id);
+        }}
+        onDragOver={handleDragOverEvent}
+        onDragEnd={onDragEnd}
+        onDrop={(e) => {
+          e.preventDefault();
+          onDrop();
+        }}
+        data-node-id={node.id}
         style={{
-          width: 16,
-          flexShrink: 0,
-          textAlign: "center",
-          color: "var(--vy-text-dim, #666)",
-          fontSize: 10,
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "1px 8px",
+          paddingLeft: 8 + depth * 16,
+          cursor: "pointer",
+          backgroundColor: isSelected
+            ? isFocused
+              ? "var(--vy-bg-selected, #2a5a1e)"
+              : "var(--vy-bg-selected-muted, var(--vy-bg-hover, #2a2d2e))"
+            : isActiveMatch
+              ? "var(--vy-bg-match-active, #51502b)"
+              : isSearchMatch
+                ? "var(--vy-bg-match, #3a3520)"
+                : hovered
+                  ? "var(--vy-bg-hover, #2a2d2e)"
+                  : "transparent",
+          minHeight: 28,
+          userSelect: "none",
+          opacity: isDraggedNode ? 0.4 : 1,
+          borderTop: `2px solid ${borderTopColor}`,
+          borderBottom: `2px solid ${borderBottomColor}`,
+          boxSizing: "border-box",
+          color:
+            isSelected && isFocused
+              ? "var(--vy-text-selected, var(--vy-text, #cccccc))"
+              : "var(--vy-text, #cccccc)",
         }}
       >
-        {hasChildren ? (isExpanded ? "▼" : "▶") : ""}
-      </span>
-
-      {/* Key */}
-      <span
-        style={{
-          color: "var(--vy-text, #cccccc)",
-          marginRight: 4,
-          flexShrink: 0,
-        }}
-      >
-        {displayKey}
-      </span>
-
-      {/* Separator */}
-      {node.type !== "object" && node.type !== "array" && (
-        <span style={{ color: "var(--vy-text-dim, #666)", marginRight: 4 }}>
-          :
-        </span>
-      )}
-
-      {/* Value or type badge */}
-      {hasChildren ? (
-        <span style={{ color: "var(--vy-text-muted, #888)", fontSize: 11 }}>
-          {node.type === "object"
-            ? `{${node.children.length}}`
-            : `[${node.children.length}]`}
-        </span>
-      ) : (
+        {isContainer ? (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              actions.toggleExpand(node.id);
+            }}
+            aria-label={isExpanded ? "Collapse" : "Expand"}
+            style={{
+              background: "none",
+              border: "none",
+              color: "inherit",
+              cursor: "pointer",
+              padding: 0,
+              width: 16,
+              fontSize: 9,
+              flexShrink: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              transition: "transform 0.15s",
+              transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)",
+            }}
+          >
+            &#9654;
+          </button>
+        ) : (
+          <span style={{ width: 16, flexShrink: 0 }} />
+        )}
         <span
           style={{
-            color: getValueColor(node),
-            overflow: "hidden",
-            textOverflow: "ellipsis",
+            color: "inherit",
+            fontSize: 13,
+            fontFamily: "var(--vy-font, monospace)",
+            flexShrink: 0,
+            fontWeight: isRoot ? 600 : 400,
           }}
         >
-          {getDisplayValue(node)}
+          {isRoot ? "/" : getDisplayKey(node, state.tree)}
         </span>
-      )}
-
-      {/* Anchor badge */}
-      {node.anchor && (
-        <span
-          style={{
-            color: "var(--vy-anchor, #c586c0)",
-            fontSize: 10,
-            marginLeft: 6,
-          }}
-        >
-          &amp;{node.anchor}
-        </span>
-      )}
-
-      {/* Alias badge */}
-      {node.alias && (
-        <span
-          style={{
-            color: "var(--vy-anchor, #c586c0)",
-            fontSize: 10,
-            marginLeft: 6,
-          }}
-        >
-          *{node.alias}
-        </span>
-      )}
-
-      {/* Comment */}
-      {node.commentInline && (
-        <span
-          style={{
-            color: "var(--vy-comment, #6a9955)",
-            fontSize: 11,
-            marginLeft: 8,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          # {node.commentInline}
-        </span>
-      )}
-    </div>
+        {!isRoot && isContainer && showCounts && (
+          <span
+            style={{
+              color: isSelected ? "inherit" : "var(--vy-text-muted, #888888)",
+              fontSize: 13,
+              fontFamily: "var(--vy-font, monospace)",
+              whiteSpace: "nowrap",
+              marginLeft: "auto",
+            }}
+          >
+            {displayNodeValue()}
+          </span>
+        )}
+        {!isRoot && !isContainer && showValues && (
+          <span
+            style={{
+              color:
+                node.type === "string"
+                  ? "var(--vy-string, #ce9178)"
+                  : "var(--vy-number, #b5cea8)",
+              fontSize: 13,
+              fontFamily: "var(--vy-font, monospace)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              marginLeft: "auto",
+            }}
+          >
+            {displayNodeValue()}
+          </span>
+        )}
+        {/* YAML: anchor badge */}
+        {node.anchor && (
+          <span
+            style={{
+              color: "var(--vy-anchor, #c586c0)",
+              fontSize: 10,
+              fontFamily: "var(--vy-font, monospace)",
+              flexShrink: 0,
+              marginLeft: 6,
+            }}
+          >
+            &amp;{node.anchor}
+          </span>
+        )}
+        {/* YAML: alias badge */}
+        {node.alias && (
+          <span
+            style={{
+              color: "var(--vy-anchor, #c586c0)",
+              fontSize: 10,
+              fontFamily: "var(--vy-font, monospace)",
+              flexShrink: 0,
+              marginLeft: 6,
+            }}
+          >
+            *{node.alias}
+          </span>
+        )}
+        {/* YAML: inline comment */}
+        {node.commentInline && (
+          <span
+            style={{
+              color: "var(--vy-comment, #6a9955)",
+              fontSize: 11,
+              fontFamily: "var(--vy-font, monospace)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              marginLeft: 8,
+            }}
+          >
+            # {node.commentInline}
+          </span>
+        )}
+      </div>
+      {isExpanded &&
+        node.children.map((child) => (
+          <TreeNodeRow
+            key={child.id}
+            node={child}
+            depth={depth + 1}
+            dragState={dragState}
+            showValues={showValues}
+            showCounts={showCounts}
+            isFocused={isFocused}
+            onSelectRange={onSelectRange}
+            onDragStart={onDragStart}
+            onDragOver={onDragOver}
+            onDragEnd={onDragEnd}
+            onDrop={onDrop}
+            onContextMenu={onContextMenu}
+          />
+        ))}
+    </>
   );
 }
 
-export function TreeView({ className }: TreeViewProps) {
+export interface TreeViewProps {
+  className?: string;
+  showValues?: boolean;
+  showCounts?: boolean;
+}
+
+export function TreeView({
+  className,
+  showValues = true,
+  showCounts = false,
+}: TreeViewProps) {
   const { state, actions } = useStudio();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -190,136 +311,304 @@ export function TreeView({ className }: TreeViewProps) {
     [state.tree.root, state.expandedNodeIds],
   );
 
-  useEffect(() => {
-    actions.setVisibleNodesOverride(visibleNodes);
-    return () => actions.setVisibleNodesOverride(null);
-  }, [visibleNodes, actions]);
+  const {
+    dragState,
+    handleDragStart,
+    handleDragOver,
+    handleDragEnd,
+    handleDrop,
+  } = useDragDrop(visibleNodes, state.selectedNodeIds);
 
-  const getDepth = useCallback(
-    (node: TreeNode): number => {
-      let depth = 0;
-      let current = node;
-      while (current.parentId) {
-        depth++;
-        const parent = state.tree.nodesById.get(current.parentId);
-        if (!parent) break;
-        current = parent;
-      }
-      return depth;
+  const handleSelectRange = useCallback(
+    (nodeId: string) => {
+      actions.setVisibleNodesOverride(visibleNodes);
+      actions.selectNodeRange(nodeId);
     },
-    [state.tree.nodesById],
+    [visibleNodes, actions],
   );
 
-  const handleSelect = useCallback(
-    (nodeId: string, e: React.MouseEvent) => {
-      if (e.metaKey || e.ctrlKey) {
-        actions.toggleNodeSelection(nodeId);
-      } else if (e.shiftKey) {
-        actions.selectNodeRange(nodeId);
-      } else {
-        actions.selectNode(nodeId);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    node: TreeNode;
+  } | null>(null);
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, node: TreeNode) => {
+      e.preventDefault();
+      if (!state.selectedNodeIds.has(node.id)) {
+        actions.selectAndDrillDown(node.id);
       }
+      setContextMenu({ x: e.clientX, y: e.clientY, node });
     },
-    [actions],
+    [actions, state.selectedNodeIds],
+  );
+
+  const buildContextMenuItems = useCallback(
+    (node: TreeNode): ContextMenuEntry[] => {
+      const items: ContextMenuEntry[] = [];
+      const isContainer = node.type === "object" || node.type === "array";
+
+      if (isContainer) {
+        items.push({
+          label: "Expand all children",
+          action: () => {
+            function collectIds(n: TreeNode): string[] {
+              const ids: string[] = [n.id];
+              for (const c of n.children) ids.push(...collectIds(c));
+              return ids;
+            }
+            const allIds = collectIds(node);
+            for (const id of allIds) actions.expandNode(id);
+          },
+        });
+        items.push({
+          label: "Collapse all children",
+          action: () => {
+            function collectIds(n: TreeNode): string[] {
+              const ids: string[] = [];
+              for (const c of n.children) {
+                ids.push(c.id);
+                ids.push(...collectIds(c));
+              }
+              return ids;
+            }
+            const childIds = collectIds(node);
+            for (const id of childIds) actions.collapseNode(id);
+          },
+        });
+        items.push({ separator: true });
+      }
+
+      items.push({
+        label: "Copy path",
+        action: () => navigator.clipboard.writeText(node.path).catch(() => {}),
+      });
+      items.push({
+        label: "Copy value as YAML",
+        action: () => {
+          const val = toValue(node);
+          const text =
+            typeof val === "string" ? val : JSON.stringify(val, null, 2);
+          navigator.clipboard.writeText(text).catch(() => {});
+        },
+      });
+
+      if (node.parentId) {
+        items.push({ separator: true });
+        items.push({
+          label: "Duplicate",
+          action: () => {
+            const newTree = duplicateNode(state.tree, node.id);
+            actions.setTree(newTree);
+          },
+        });
+
+        const typeSubmenu: ContextMenuEntry[] = (
+          [
+            "string",
+            "number",
+            "boolean",
+            "null",
+            "object",
+            "array",
+          ] as NodeType[]
+        )
+          .filter((t) => t !== node.type)
+          .map((t) => ({
+            label: `Change to ${t}`,
+            action: () => {
+              const newTree = changeType(state.tree, node.id, t);
+              actions.setTree(newTree);
+            },
+          }));
+        items.push({ separator: true });
+        items.push(...typeSubmenu);
+
+        items.push({ separator: true });
+        items.push({
+          label: "Delete",
+          action: () => {
+            const newTree = removeNode(state.tree, node.id);
+            actions.setTree(newTree);
+          },
+        });
+      }
+
+      return items;
+    },
+    [state.tree, actions],
   );
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      const { focusedNodeId } = state;
-      if (!focusedNodeId) return;
-
-      const idx = visibleNodes.findIndex(
-        (n: TreeNode) => n.id === focusedNodeId,
+      const currentIndex = visibleNodes.findIndex(
+        (n: TreeNode) => n.id === state.focusedNodeId,
       );
-      if (idx === -1) return;
 
       switch (e.key) {
         case "ArrowDown": {
           e.preventDefault();
-          if (idx < visibleNodes.length - 1) {
-            const nextId = visibleNodes[idx + 1].id;
+          const next = visibleNodes[currentIndex + 1];
+          if (next) {
             if (e.shiftKey) {
-              actions.selectNodeRange(nextId);
+              handleSelectRange(next.id);
             } else {
-              actions.selectNode(nextId);
+              actions.selectNode(next.id);
             }
           }
           break;
         }
         case "ArrowUp": {
           e.preventDefault();
-          if (idx > 0) {
-            const prevId = visibleNodes[idx - 1].id;
+          const prev = visibleNodes[currentIndex - 1];
+          if (prev) {
             if (e.shiftKey) {
-              actions.selectNodeRange(prevId);
+              handleSelectRange(prev.id);
             } else {
-              actions.selectNode(prevId);
+              actions.selectNode(prev.id);
             }
           }
           break;
         }
         case "ArrowRight": {
           e.preventDefault();
-          const node = visibleNodes[idx];
-          if (
-            (node.type === "object" || node.type === "array") &&
-            !state.expandedNodeIds.has(node.id)
-          ) {
-            actions.expandNode(node.id);
+          const node = currentIndex >= 0 ? visibleNodes[currentIndex] : null;
+          if (node && (node.type === "object" || node.type === "array")) {
+            if (!state.expandedNodeIds.has(node.id)) {
+              actions.expandNode(node.id);
+            } else if (node.children.length > 0) {
+              actions.selectNode(node.children[0].id);
+            }
           }
           break;
         }
         case "ArrowLeft": {
           e.preventDefault();
-          const node = visibleNodes[idx];
-          if (state.expandedNodeIds.has(node.id)) {
-            actions.collapseNode(node.id);
-          } else if (node.parentId) {
-            actions.selectNode(node.parentId);
+          const current = currentIndex >= 0 ? visibleNodes[currentIndex] : null;
+          if (!current) break;
+          const isContainer =
+            current.type === "object" || current.type === "array";
+          if (isContainer && state.expandedNodeIds.has(current.id)) {
+            actions.collapseNode(current.id);
+          } else if (current.parentId) {
+            actions.selectNode(current.parentId);
           }
           break;
         }
-        case "Enter": {
+        case "a": {
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            const ids = computeSelectAllIds(
+              state.tree,
+              state.focusedNodeId,
+              state.selectedNodeIds,
+            );
+            if (ids) {
+              actions.setSelection(
+                state.focusedNodeId,
+                ids,
+                state.focusedNodeId,
+              );
+            }
+          }
+          break;
+        }
+        case "Escape": {
           e.preventDefault();
-          const node = visibleNodes[idx];
-          if (node.type === "object" || node.type === "array") {
-            actions.toggleExpand(node.id);
+          if (state.selectedNodeIds.size > 1 && state.focusedNodeId) {
+            actions.selectNode(state.focusedNodeId);
+          } else {
+            actions.setSelection(null, new Set<string>(), null);
+          }
+          break;
+        }
+        case "Delete":
+        case "Backspace": {
+          e.preventDefault();
+          const { newTree, nextFocusId } = deleteSelectedNodes(
+            state.tree,
+            state.selectedNodeIds,
+            visibleNodes,
+          );
+          if (newTree === state.tree) break;
+          actions.setTree(newTree);
+          if (nextFocusId) {
+            actions.selectNode(nextFocusId);
+          } else {
+            actions.setSelection(null, new Set<string>(), null);
           }
           break;
         }
       }
     },
-    [state, visibleNodes, actions],
+    [
+      visibleNodes,
+      state.focusedNodeId,
+      state.selectedNodeIds,
+      state.expandedNodeIds,
+      state.tree,
+      actions,
+      handleSelectRange,
+    ],
   );
 
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (state.focusedNodeId && containerRef.current) {
+      const el = containerRef.current.querySelector(
+        `[data-node-id="${state.focusedNodeId}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }, [state.focusedNodeId]);
+
   return (
-    <div
-      ref={containerRef}
-      role="tree"
-      tabIndex={0}
-      className={className}
-      onKeyDown={handleKeyDown}
-      style={{
-        height: "100%",
-        overflow: "auto",
-        backgroundColor: "var(--vy-bg, #1e1e1e)",
-        outline: "none",
-      }}
-    >
-      {visibleNodes.map((node: TreeNode) => (
-        <NodeRow
-          key={node.id}
-          node={node}
-          depth={getDepth(node)}
-          isExpanded={state.expandedNodeIds.has(node.id)}
-          isFocused={state.focusedNodeId === node.id}
-          isSelected={state.selectedNodeIds.has(node.id)}
-          isSearchMatch={state.searchMatchNodeIds.has(node.id)}
-          onToggle={() => actions.toggleExpand(node.id)}
-          onSelect={(e) => handleSelect(node.id, e)}
-          onDrillDown={() => actions.selectAndDrillDown(node.id)}
+    <>
+      <div
+        ref={containerRef}
+        className={className}
+        role="tree"
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setIsFocused(false)}
+        style={{
+          overflow: "auto",
+          backgroundColor: "var(--vy-bg, #1e1e1e)",
+          color: "var(--vy-text, #cccccc)",
+          fontFamily: "var(--vy-font, monospace)",
+          fontSize: 13,
+          outline: "none",
+          flex: 1,
+        }}
+      >
+        <TreeNodeRow
+          node={state.tree.root}
+          depth={0}
+          dragState={dragState}
+          showValues={showValues}
+          showCounts={showCounts}
+          isFocused={isFocused}
+          onSelectRange={handleSelectRange}
+          onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
+          onDragEnd={handleDragEnd}
+          onDrop={handleDrop}
+          onContextMenu={handleContextMenu}
         />
-      ))}
-    </div>
+      </div>
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={buildContextMenuItems(contextMenu.node)}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+    </>
   );
 }

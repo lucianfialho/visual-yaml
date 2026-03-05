@@ -1,434 +1,1038 @@
-import { useState, useCallback, useMemo } from "react";
-import type { NodeType, TreeNode } from "@visual-yaml/core";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import {
   setValue,
   setKey,
   addProperty,
   removeNode,
-  changeType,
-  duplicateNode,
-  setComment,
-  setInlineComment,
+  type TreeNode,
+  type YamlSchemaProperty,
+  type YamlSchema,
 } from "@visual-yaml/core";
+import { useStudio } from "./context";
+import { Breadcrumbs } from "./breadcrumbs";
+import { EnumInput } from "./enum-input";
+import { getDisplayKey, getVisibleNodes } from "@internal/ui";
+import { deleteSelectedNodes, computeSelectAllIds } from "./selection-utils";
+import {
+  useDragDrop,
+  setMultiDragImage,
+  type DragState,
+} from "./use-drag-drop";
 import {
   getResolvedSchema,
   getValueColor,
   getDisplayValue,
-  parseInputValue,
+  checkRequired,
 } from "@internal/ui";
-import { useStudio } from "./context";
+
+interface FormFieldProps {
+  node: TreeNode;
+  schema: YamlSchema | null;
+  rootSchema: YamlSchemaProperty | undefined;
+  depth: number;
+  showDescriptions: boolean;
+  showCounts: boolean;
+  editingNodeId: string | null;
+  collapsedIds: Set<string>;
+  maxKeyLength: number;
+  maxDepth: number;
+  isFocused: boolean;
+  dragState: DragState;
+  onSelect: (nodeId: string, e: React.MouseEvent) => void;
+  onToggleCollapse: (nodeId: string) => void;
+  onStartEditing: (nodeId: string) => void;
+  onDragStart: (nodeId: string) => void;
+  onDragOver: (nodeId: string, position: "before" | "after") => void;
+  onDragEnd: () => void;
+  onDrop: () => void;
+}
+
+function FormField({
+  node,
+  schema,
+  rootSchema,
+  depth,
+  showDescriptions,
+  showCounts,
+  editingNodeId,
+  collapsedIds,
+  maxKeyLength,
+  maxDepth,
+  isFocused,
+  dragState,
+  onSelect,
+  onToggleCollapse,
+  onStartEditing,
+  onDragStart,
+  onDragOver,
+  onDragEnd,
+  onDrop,
+}: FormFieldProps) {
+  const { state, actions } = useStudio();
+  const isContainer = node.type === "object" || node.type === "array";
+  const collapsed = collapsedIds.has(node.id);
+  const isSelected = state.selectedNodeIds.has(node.id);
+  const isEditing = editingNodeId === node.id;
+  const propSchema = getResolvedSchema(schema, rootSchema, node.path);
+  const isRequired = checkRequired(node, schema, rootSchema);
+  const [hovered, setHovered] = useState(false);
+
+  const isRoot = node.parentId === null;
+  const isDragTarget = dragState.dropTargetNodeId === node.id;
+  const isDraggedNode = dragState.draggedNodeIds.has(node.id);
+
+  function handleDragOverEvent(e: React.DragEvent) {
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    onDragOver(node.id, e.clientY < midY ? "before" : "after");
+  }
+
+  let borderTopColor = "transparent";
+  let borderBottomColor = "transparent";
+  if (isDragTarget && dragState.dropPosition === "before") {
+    borderTopColor = "var(--vy-accent, #007acc)";
+  } else if (isDragTarget && dragState.dropPosition === "after") {
+    borderBottomColor = "var(--vy-accent, #007acc)";
+  }
+
+  const valueRef = useRef<HTMLInputElement | HTMLSelectElement>(null);
+  const keyRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    if (!isContainer) {
+      const hasValue =
+        node.value !== null && node.value !== undefined && node.value !== "";
+      if (hasValue && valueRef.current) {
+        valueRef.current.focus();
+      } else if (keyRef.current) {
+        keyRef.current.focus();
+      }
+    } else if (keyRef.current) {
+      keyRef.current.focus();
+    }
+  }, [isEditing, isContainer, node.value]);
+
+  const handleValueChange = useCallback(
+    (newValue: string) => {
+      let parsed: string | number | boolean | null;
+      if (
+        propSchema?.type === "boolean" ||
+        newValue === "true" ||
+        newValue === "false"
+      ) {
+        parsed = newValue === "true";
+      } else if (newValue === "null") {
+        parsed = null;
+      } else if (
+        propSchema?.type === "number" ||
+        propSchema?.type === "integer" ||
+        node.type === "number"
+      ) {
+        const num = Number(newValue);
+        parsed = isNaN(num) ? newValue : num;
+      } else {
+        parsed = newValue;
+      }
+      const newTree = setValue(state.tree, node.id, parsed);
+      actions.setTree(newTree);
+    },
+    [state.tree, node.id, node.type, actions, propSchema],
+  );
+
+  const handleKeyChange = useCallback(
+    (newKey: string) => {
+      const newTree = setKey(state.tree, node.id, newKey);
+      actions.setTree(newTree);
+    },
+    [state.tree, node.id, actions],
+  );
+
+  const handleRemove = useCallback(() => {
+    const newTree = removeNode(state.tree, node.id);
+    actions.setTree(newTree);
+  }, [state.tree, node.id, actions]);
+
+  const handleAddChild = useCallback(() => {
+    const key =
+      node.type === "array"
+        ? String(node.children.length)
+        : `newKey${node.children.length}`;
+    const newTree = addProperty(state.tree, node.id, key, "");
+    actions.setTree(newTree);
+  }, [state.tree, node.id, node.type, node.children.length, actions]);
+
+  const description = propSchema?.description;
+  const isDeprecated = propSchema?.deprecated;
+  const fieldTitle = propSchema?.title;
+  const parentIsObject =
+    node.parentId && state.tree.nodesById.get(node.parentId)?.type === "object";
+
+  const rowBg = isSelected
+    ? isFocused
+      ? "var(--vy-bg-selected, #2a5a1e)"
+      : "var(--vy-bg-selected-muted, var(--vy-bg-hover, #2a2d2e))"
+    : hovered
+      ? "var(--vy-bg-hover, #2a2d2e)"
+      : "transparent";
+
+  const rowColor =
+    isSelected && isFocused
+      ? "var(--vy-text-selected, var(--vy-text, #cccccc))"
+      : "var(--vy-text, #cccccc)";
+
+  if (isContainer) {
+    return (
+      <div>
+        <div
+          data-form-node-id={node.id}
+          draggable={!isRoot}
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = "move";
+            if (
+              state.selectedNodeIds.size > 1 &&
+              state.selectedNodeIds.has(node.id)
+            ) {
+              setMultiDragImage(e, state.selectedNodeIds.size);
+            }
+            onDragStart(node.id);
+          }}
+          onDragOver={handleDragOverEvent}
+          onDragEnd={onDragEnd}
+          onDrop={(e) => {
+            e.preventDefault();
+            onDrop();
+          }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "1px 8px",
+            paddingLeft: 8 + depth * 16,
+            cursor: "pointer",
+            backgroundColor: rowBg,
+            color: rowColor,
+            height: 28,
+            boxSizing: "border-box",
+            userSelect: "none",
+            opacity: isDeprecated ? 0.5 : isDraggedNode ? 0.4 : 1,
+            borderTop: `2px solid ${borderTopColor}`,
+            borderBottom: `2px solid ${borderBottomColor}`,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect(node.id, e);
+          }}
+          onDoubleClick={() => onToggleCollapse(node.id)}
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+        >
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(node.id);
+            }}
+            style={{
+              background: "none",
+              border: "none",
+              color: "inherit",
+              cursor: "pointer",
+              padding: 0,
+              width: 16,
+              fontSize: 9,
+              flexShrink: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              transition: "transform 0.15s",
+              transform: collapsed ? "rotate(0deg)" : "rotate(90deg)",
+            }}
+          >
+            &#9654;
+          </button>
+          {isEditing && !isRoot ? (
+            <input
+              ref={keyRef}
+              value={node.key}
+              onChange={(e) => handleKeyChange(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: "none",
+                border: "none",
+                color: "inherit",
+                fontFamily: "var(--vy-font, monospace)",
+                fontSize: "var(--vy-input-font-size, 13px)",
+                fontWeight: 500,
+                padding: 0,
+                outline: "none",
+                flexShrink: 0,
+                width: `calc(${(maxDepth - depth) * 16}px + ${maxKeyLength}ch)`,
+              }}
+            />
+          ) : (
+            <span
+              style={{
+                color:
+                  !isRoot && !parentIsObject && !isSelected
+                    ? "var(--vy-text-muted, #888888)"
+                    : "inherit",
+                fontSize: "var(--vy-input-font-size, 13px)",
+                fontFamily: "var(--vy-font, monospace)",
+                fontWeight: 500,
+                flexShrink: 0,
+                display: "inline-block",
+                width: `calc(${(maxDepth - depth) * 16}px + ${maxKeyLength}ch)`,
+              }}
+            >
+              {isRoot ? "/" : getDisplayKey(node, state.tree)}
+            </span>
+          )}
+          {showDescriptions && fieldTitle && !isSelected && (
+            <span
+              style={{
+                color: "var(--vy-text-muted, #888888)",
+                fontSize: 11,
+                fontFamily: "var(--vy-font, monospace)",
+              }}
+            >
+              {fieldTitle}
+            </span>
+          )}
+          {hovered && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleAddChild();
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                color: isSelected ? "inherit" : "var(--vy-text-muted, #888888)",
+                cursor: "pointer",
+                padding: 0,
+                fontSize: 12,
+                fontFamily: "var(--vy-font, monospace)",
+              }}
+            >
+              + Add {node.type === "array" ? "item" : "property"}
+            </button>
+          )}
+          {showCounts && (
+            <span
+              style={{
+                color: isSelected ? "inherit" : "var(--vy-text-dim, #666666)",
+                fontSize: 12,
+                fontFamily: "var(--vy-font, monospace)",
+                marginLeft: "auto",
+              }}
+            >
+              {node.type === "array"
+                ? `${node.children.length} items`
+                : `${node.children.length} properties`}
+            </span>
+          )}
+          {/* YAML: inline comment */}
+          {node.commentInline && !isEditing && (
+            <span
+              style={{
+                color: "var(--vy-comment, #6a9955)",
+                fontSize: 11,
+                fontFamily: "var(--vy-font, monospace)",
+                marginLeft: showCounts ? 0 : "auto",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              # {node.commentInline}
+            </span>
+          )}
+          {!isRoot && isEditing && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRemove();
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                color: isSelected ? "inherit" : "var(--vy-text-muted, #888888)",
+                cursor: "pointer",
+                padding: "2px 4px",
+                fontSize: 14,
+                fontFamily: "var(--vy-font, monospace)",
+                ...(!showCounts ? { marginLeft: "auto" } : {}),
+              }}
+              title="Remove"
+            >
+              &times;
+            </button>
+          )}
+        </div>
+        {showDescriptions && description && (
+          <div
+            style={{
+              padding: "2px 12px 4px",
+              paddingLeft: 8 + depth * 16 + 22,
+              fontSize: 11,
+              color: "var(--vy-text-dim, #666666)",
+              fontFamily: "var(--vy-font, monospace)",
+            }}
+          >
+            {description}
+          </div>
+        )}
+        {!collapsed && (
+          <div>
+            {node.children.map((child) => (
+              <FormField
+                key={child.id}
+                node={child}
+                schema={schema}
+                rootSchema={rootSchema}
+                depth={depth + 1}
+                showDescriptions={showDescriptions}
+                showCounts={showCounts}
+                editingNodeId={editingNodeId}
+                collapsedIds={collapsedIds}
+                maxKeyLength={maxKeyLength}
+                maxDepth={maxDepth}
+                isFocused={isFocused}
+                dragState={dragState}
+                onSelect={onSelect}
+                onToggleCollapse={onToggleCollapse}
+                onStartEditing={onStartEditing}
+                onDragStart={onDragStart}
+                onDragOver={onDragOver}
+                onDragEnd={onDragEnd}
+                onDrop={onDrop}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const displayValue = getDisplayValue(node);
+  const valueColor = getValueColor(node);
+
+  return (
+    <div
+      data-form-node-id={node.id}
+      draggable={!isRoot}
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = "move";
+        if (
+          state.selectedNodeIds.size > 1 &&
+          state.selectedNodeIds.has(node.id)
+        ) {
+          setMultiDragImage(e, state.selectedNodeIds.size);
+        }
+        onDragStart(node.id);
+      }}
+      onDragOver={handleDragOverEvent}
+      onDragEnd={onDragEnd}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDrop();
+      }}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        padding: "1px 8px",
+        paddingLeft: 8 + depth * 16,
+        cursor: "pointer",
+        backgroundColor: rowBg,
+        color: rowColor,
+        height: 28,
+        boxSizing: "border-box",
+        userSelect: "none",
+        opacity: isDeprecated ? 0.5 : isDraggedNode ? 0.4 : 1,
+        borderTop: `2px solid ${borderTopColor}`,
+        borderBottom: `2px solid ${borderBottomColor}`,
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSelect(node.id, e);
+      }}
+      onDoubleClick={() => onStartEditing(node.id)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <span style={{ width: 16, flexShrink: 0 }} />
+      {isEditing && parentIsObject ? (
+        <input
+          ref={keyRef}
+          value={node.key}
+          onChange={(e) => handleKeyChange(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Tab" && !e.shiftKey && valueRef.current) {
+              e.preventDefault();
+              valueRef.current.focus();
+            }
+          }}
+          style={{
+            background: "none",
+            border: "none",
+            color: "inherit",
+            fontFamily: "var(--vy-font, monospace)",
+            fontSize: "var(--vy-input-font-size, 13px)",
+            padding: 0,
+            flexShrink: 0,
+            outline: "none",
+            width: `calc(${(maxDepth - depth) * 16}px + ${maxKeyLength}ch)`,
+          }}
+        />
+      ) : (
+        <span
+          style={{
+            color:
+              !parentIsObject && !isSelected
+                ? "var(--vy-text-muted, #888888)"
+                : "inherit",
+            fontSize: "var(--vy-input-font-size, 13px)",
+            fontFamily: "var(--vy-font, monospace)",
+            flexShrink: 0,
+            display: "inline-block",
+            width: `calc(${(maxDepth - depth) * 16}px + ${maxKeyLength}ch)`,
+          }}
+        >
+          {getDisplayKey(node, state.tree)}
+        </span>
+      )}
+      {isRequired && !isSelected && (
+        <span
+          style={{
+            color: "var(--vy-error, #f48771)",
+            fontSize: 10,
+            fontFamily: "var(--vy-font, monospace)",
+          }}
+        >
+          *
+        </span>
+      )}
+      {isEditing ? (
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+          }}
+        >
+          {renderEditInput(
+            node,
+            propSchema,
+            displayValue,
+            handleValueChange,
+            valueRef as React.RefObject<HTMLInputElement | HTMLSelectElement>,
+            valueColor,
+          )}
+        </div>
+      ) : (
+        <span
+          style={{
+            color: valueColor,
+            fontSize: "var(--vy-input-font-size, 13px)",
+            fontFamily: "var(--vy-font, monospace)",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontStyle: node.type === "null" ? "italic" : undefined,
+          }}
+        >
+          {displayValue}
+        </span>
+      )}
+      {/* YAML: anchor badge */}
+      {node.anchor && !isEditing && (
+        <span
+          style={{
+            color: "var(--vy-anchor, #c586c0)",
+            fontSize: 10,
+            fontFamily: "var(--vy-font, monospace)",
+            flexShrink: 0,
+          }}
+        >
+          &amp;{node.anchor}
+        </span>
+      )}
+      {/* YAML: alias badge */}
+      {node.alias && !isEditing && (
+        <span
+          style={{
+            color: "var(--vy-anchor, #c586c0)",
+            fontSize: 10,
+            fontFamily: "var(--vy-font, monospace)",
+            flexShrink: 0,
+          }}
+        >
+          *{node.alias}
+        </span>
+      )}
+      {/* YAML: inline comment */}
+      {node.commentInline && !isEditing && (
+        <span
+          style={{
+            color: "var(--vy-comment, #6a9955)",
+            fontSize: 11,
+            fontFamily: "var(--vy-font, monospace)",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          # {node.commentInline}
+        </span>
+      )}
+      {isEditing && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            handleRemove();
+          }}
+          style={{
+            background: "none",
+            border: "none",
+            color: isSelected ? "inherit" : "var(--vy-text-muted, #888888)",
+            cursor: "pointer",
+            padding: "2px 4px",
+            fontSize: 14,
+            fontFamily: "var(--vy-font, monospace)",
+            flexShrink: 0,
+          }}
+          title="Remove"
+        >
+          &times;
+        </button>
+      )}
+    </div>
+  );
+}
+
+function renderEditInput(
+  node: TreeNode,
+  propSchema: YamlSchemaProperty | undefined,
+  displayValue: string,
+  handleValueChange: (val: string) => void,
+  inputRef: React.RefObject<HTMLInputElement | HTMLSelectElement>,
+  valueColor: string,
+) {
+  const hasEnumValues = propSchema?.enum && propSchema.enum.length > 0;
+
+  const inputStyle: React.CSSProperties = {
+    background: "none",
+    border: "none",
+    fontFamily: "var(--vy-font, monospace)",
+    fontSize: "var(--vy-input-font-size, 13px)",
+    padding: 0,
+    flex: 1,
+    outline: "none",
+    color: valueColor,
+  };
+
+  if (node.type === "boolean") {
+    return (
+      <EnumInput
+        enumValues={["true", "false"]}
+        value={String(node.value)}
+        onValueChange={handleValueChange}
+        inputRef={inputRef as React.RefObject<HTMLInputElement>}
+        inputStyle={inputStyle}
+      />
+    );
+  }
+
+  if (hasEnumValues && propSchema?.enum) {
+    return (
+      <EnumInput
+        enumValues={propSchema.enum}
+        value={displayValue}
+        onValueChange={handleValueChange}
+        inputRef={inputRef as React.RefObject<HTMLInputElement>}
+        inputStyle={inputStyle}
+      />
+    );
+  }
+
+  if (node.type === "null") {
+    return (
+      <span
+        style={{
+          color: "var(--vy-boolean, #569cd6)",
+          fontFamily: "var(--vy-font, monospace)",
+          fontSize: "var(--vy-input-font-size, 13px)",
+          fontStyle: "italic",
+          flex: 1,
+        }}
+      >
+        null
+      </span>
+    );
+  }
+
+  return (
+    <input
+      ref={inputRef as React.RefObject<HTMLInputElement>}
+      value={displayValue}
+      onChange={(e) => handleValueChange(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      placeholder={
+        propSchema?.default !== undefined
+          ? String(propSchema.default)
+          : "<value>"
+      }
+      style={inputStyle}
+    />
+  );
+}
 
 export interface FormViewProps {
   className?: string;
+  showDescriptions?: boolean;
+  showCounts?: boolean;
 }
 
-const NODE_TYPES: NodeType[] = [
-  "string",
-  "number",
-  "boolean",
-  "null",
-  "object",
-  "array",
-];
-
-function FieldRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 8,
-        padding: "4px 0",
-      }}
-    >
-      <span
-        style={{
-          width: 80,
-          flexShrink: 0,
-          color: "var(--vy-text-muted, #888)",
-          fontSize: 11,
-          paddingTop: 4,
-        }}
-      >
-        {label}
-      </span>
-      <div style={{ flex: 1, minWidth: 0 }}>{children}</div>
-    </div>
-  );
-}
-
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  background: "var(--vy-input-bg, #3c3c3c)",
-  border: "1px solid var(--vy-input-border, #555)",
-  borderRadius: 3,
-  padding: "3px 6px",
-  color: "var(--vy-text, #ccc)",
-  fontFamily: "var(--vy-font, monospace)",
-  fontSize: 12,
-  outline: "none",
-  boxSizing: "border-box" as const,
-};
-
-const buttonStyle: React.CSSProperties = {
-  background: "var(--vy-input-bg, #3c3c3c)",
-  border: "1px solid var(--vy-input-border, #555)",
-  borderRadius: 3,
-  padding: "3px 8px",
-  color: "var(--vy-text, #ccc)",
-  fontFamily: "var(--vy-font, monospace)",
-  fontSize: 11,
-  cursor: "pointer",
-};
-
-function NodeEditor({ node }: { node: TreeNode }) {
+export function FormView({
+  className,
+  showDescriptions = false,
+  showCounts = false,
+}: FormViewProps) {
   const { state, actions } = useStudio();
-  const [editingKey, setEditingKey] = useState(false);
-  const [keyValue, setKeyValue] = useState(node.key);
-  const [editingValue, setEditingValue] = useState(false);
-  const [valueInput, setValueInput] = useState(getDisplayValue(node));
-  const [commentValue, setCommentValue] = useState(node.comment ?? "");
-  const [inlineCommentValue, setInlineCommentValue] = useState(
-    node.commentInline ?? "",
+  const rootSchema = state.schema ?? undefined;
+  const drillDownNode = state.drillDownNodeId
+    ? state.tree.nodesById.get(state.drillDownNodeId)
+    : null;
+  const displayNode = drillDownNode ?? state.tree.root;
+
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const preEditTreeRef = useRef<typeof state.tree | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(
+    () => new Set<string>(),
+  );
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    setEditingNodeId(null);
+    setCollapsedIds(new Set<string>());
+  }, [displayNode.id]);
+
+  const visibleNodes = useMemo(
+    () => getVisibleNodes(displayNode, (id: string) => !collapsedIds.has(id)),
+    [displayNode, collapsedIds],
   );
 
-  const nodeSchema = useMemo(
-    () => getResolvedSchema(state.schema, state.schema ?? undefined, node.path),
-    [state.schema, node.path],
-  );
+  const {
+    dragState,
+    handleDragStart,
+    handleDragOver,
+    handleDragEnd,
+    handleDrop,
+  } = useDragDrop(visibleNodes, state.selectedNodeIds);
 
-  const parent = node.parentId ? state.tree.nodesById.get(node.parentId) : null;
-  const isRoot = node.parentId === null;
-  const isArrayItem = parent?.type === "array";
+  useEffect(() => {
+    actions.setVisibleNodesOverride(visibleNodes);
+    return () => actions.setVisibleNodesOverride(null);
+  }, [visibleNodes, actions]);
 
-  const handleKeySubmit = useCallback(() => {
-    if (keyValue !== node.key && keyValue.trim()) {
-      actions.setTree(setKey(state.tree, node.id, keyValue.trim()));
+  const { maxKeyLength, maxDepth } = useMemo(() => {
+    let maxKey = 1;
+    let maxD = 0;
+    const baseSegments =
+      displayNode.path === "/"
+        ? 0
+        : displayNode.path.split("/").filter(Boolean).length;
+    for (const node of visibleNodes) {
+      const keyText =
+        node.parentId === null ? "/" : getDisplayKey(node, state.tree);
+      if (keyText.length > maxKey) maxKey = keyText.length;
+      const segments =
+        node.path === "/" ? 0 : node.path.split("/").filter(Boolean).length;
+      const depth = segments - baseSegments;
+      if (depth > maxD) maxD = depth;
     }
-    setEditingKey(false);
-  }, [keyValue, node.key, node.id, state.tree, actions]);
+    return { maxKeyLength: maxKey, maxDepth: maxD };
+  }, [visibleNodes, displayNode.path, state.tree]);
 
-  const handleValueSubmit = useCallback(() => {
-    const parsed = parseInputValue(valueInput, nodeSchema?.type, node.type);
-    actions.setTree(setValue(state.tree, node.id, parsed));
-    setEditingValue(false);
-  }, [valueInput, nodeSchema, node.type, node.id, state.tree, actions]);
-
-  const handleTypeChange = useCallback(
-    (newType: NodeType) => {
-      actions.setTree(changeType(state.tree, node.id, newType));
-    },
-    [node.id, state.tree, actions],
-  );
-
-  const handleDelete = useCallback(() => {
-    actions.setTree(removeNode(state.tree, node.id));
-    actions.selectNode(null);
-  }, [node.id, state.tree, actions]);
-
-  const handleDuplicate = useCallback(() => {
-    actions.setTree(duplicateNode(state.tree, node.id));
-  }, [node.id, state.tree, actions]);
-
-  const handleAddChild = useCallback(() => {
-    if (node.type === "object") {
-      const existingKeys = new Set(node.children.map((c) => c.key));
-      let key = "new_key";
-      let i = 1;
-      while (existingKeys.has(key)) {
-        key = `new_key_${i++}`;
+  const handleSelect = useCallback(
+    (nodeId: string, e: React.MouseEvent) => {
+      setEditingNodeId(null);
+      if (e.shiftKey) {
+        actions.setVisibleNodesOverride(visibleNodes);
+        actions.selectNodeRange(nodeId);
+      } else if (e.metaKey || e.ctrlKey) {
+        actions.toggleNodeSelection(nodeId);
+      } else {
+        actions.selectNode(nodeId);
       }
-      actions.setTree(addProperty(state.tree, node.id, key, ""));
-    } else if (node.type === "array") {
-      actions.setTree(
-        addProperty(state.tree, node.id, String(node.children.length), ""),
-      );
-    }
-  }, [node, state.tree, actions]);
-
-  const handleCommentBlur = useCallback(() => {
-    const val = commentValue.trim() || undefined;
-    if (val !== (node.comment ?? undefined)) {
-      actions.setTree(setComment(state.tree, node.id, val));
-    }
-  }, [commentValue, node.comment, node.id, state.tree, actions]);
-
-  const handleInlineCommentBlur = useCallback(() => {
-    const val = inlineCommentValue.trim() || undefined;
-    if (val !== (node.commentInline ?? undefined)) {
-      actions.setTree(setInlineComment(state.tree, node.id, val));
-    }
-  }, [inlineCommentValue, node.commentInline, node.id, state.tree, actions]);
-
-  return (
-    <div style={{ padding: "8px 12px" }}>
-      {/* Path */}
-      <div
-        style={{
-          color: "var(--vy-text-dim, #666)",
-          fontSize: 11,
-          marginBottom: 8,
-          wordBreak: "break-all",
-        }}
-      >
-        {node.path}
-      </div>
-
-      {/* Key */}
-      {!isRoot && !isArrayItem && (
-        <FieldRow label="Key">
-          {editingKey ? (
-            <input
-              style={inputStyle}
-              value={keyValue}
-              onChange={(e) => setKeyValue(e.target.value)}
-              onBlur={handleKeySubmit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleKeySubmit();
-                if (e.key === "Escape") {
-                  setKeyValue(node.key);
-                  setEditingKey(false);
-                }
-              }}
-              autoFocus
-            />
-          ) : (
-            <span
-              onClick={() => {
-                setKeyValue(node.key);
-                setEditingKey(true);
-              }}
-              style={{
-                cursor: "pointer",
-                color: "var(--vy-text, #ccc)",
-                fontSize: 12,
-              }}
-            >
-              {node.key}
-            </span>
-          )}
-        </FieldRow>
-      )}
-
-      {/* Type */}
-      <FieldRow label="Type">
-        <select
-          value={node.type}
-          onChange={(e) => handleTypeChange(e.target.value as NodeType)}
-          style={{
-            ...inputStyle,
-            cursor: "pointer",
-          }}
-        >
-          {NODE_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-      </FieldRow>
-
-      {/* Value */}
-      {node.type !== "object" && node.type !== "array" && (
-        <FieldRow label="Value">
-          {node.type === "boolean" ? (
-            <select
-              value={String(node.value)}
-              onChange={(e) => {
-                actions.setTree(
-                  setValue(state.tree, node.id, e.target.value === "true"),
-                );
-              }}
-              style={{ ...inputStyle, cursor: "pointer" }}
-            >
-              <option value="true">true</option>
-              <option value="false">false</option>
-            </select>
-          ) : node.type === "null" ? (
-            <span
-              style={{
-                color: getValueColor(node),
-                fontSize: 12,
-              }}
-            >
-              null
-            </span>
-          ) : editingValue ? (
-            <input
-              style={inputStyle}
-              value={valueInput}
-              onChange={(e) => setValueInput(e.target.value)}
-              onBlur={handleValueSubmit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") handleValueSubmit();
-                if (e.key === "Escape") {
-                  setValueInput(getDisplayValue(node));
-                  setEditingValue(false);
-                }
-              }}
-              autoFocus
-            />
-          ) : (
-            <span
-              onClick={() => {
-                setValueInput(getDisplayValue(node));
-                setEditingValue(true);
-              }}
-              style={{
-                cursor: "pointer",
-                color: getValueColor(node),
-                fontSize: 12,
-                wordBreak: "break-all",
-              }}
-            >
-              {getDisplayValue(node) || '""'}
-            </span>
-          )}
-        </FieldRow>
-      )}
-
-      {/* Children count for containers */}
-      {(node.type === "object" || node.type === "array") && (
-        <FieldRow label="Children">
-          <span style={{ color: "var(--vy-text-muted, #888)", fontSize: 12 }}>
-            {node.children.length}{" "}
-            {node.type === "object" ? "properties" : "items"}
-          </span>
-        </FieldRow>
-      )}
-
-      {/* Anchor */}
-      {node.anchor && (
-        <FieldRow label="Anchor">
-          <span style={{ color: "var(--vy-anchor, #c586c0)", fontSize: 12 }}>
-            &{node.anchor}
-          </span>
-        </FieldRow>
-      )}
-
-      {/* Alias */}
-      {node.alias && (
-        <FieldRow label="Alias">
-          <span style={{ color: "var(--vy-anchor, #c586c0)", fontSize: 12 }}>
-            *{node.alias}
-          </span>
-        </FieldRow>
-      )}
-
-      {/* Comment */}
-      <FieldRow label="Comment">
-        <input
-          style={inputStyle}
-          placeholder="# comment above node"
-          value={commentValue}
-          onChange={(e) => setCommentValue(e.target.value)}
-          onBlur={handleCommentBlur}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          }}
-        />
-      </FieldRow>
-
-      {/* Inline comment */}
-      <FieldRow label="Inline #">
-        <input
-          style={inputStyle}
-          placeholder="# inline comment"
-          value={inlineCommentValue}
-          onChange={(e) => setInlineCommentValue(e.target.value)}
-          onBlur={handleInlineCommentBlur}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          }}
-        />
-      </FieldRow>
-
-      {/* Schema info */}
-      {nodeSchema?.description && (
-        <FieldRow label="Schema">
-          <span
-            style={{
-              color: "var(--vy-text-muted, #888)",
-              fontSize: 11,
-              fontStyle: "italic",
-            }}
-          >
-            {nodeSchema.description}
-          </span>
-        </FieldRow>
-      )}
-
-      {/* Actions */}
-      <div
-        style={{
-          display: "flex",
-          gap: 6,
-          marginTop: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        {(node.type === "object" || node.type === "array") && (
-          <button style={buttonStyle} onClick={handleAddChild}>
-            + Add {node.type === "object" ? "Property" : "Item"}
-          </button>
-        )}
-        {!isRoot && (
-          <>
-            <button style={buttonStyle} onClick={handleDuplicate}>
-              Duplicate
-            </button>
-            <button
-              style={{ ...buttonStyle, color: "var(--vy-error, #f44747)" }}
-              onClick={handleDelete}
-            >
-              Delete
-            </button>
-          </>
-        )}
-      </div>
-    </div>
+    },
+    [actions, visibleNodes],
   );
-}
 
-export function FormView({ className }: FormViewProps) {
-  const { state } = useStudio();
+  const handleToggleCollapse = useCallback((nodeId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) {
+        next.delete(nodeId);
+      } else {
+        next.add(nodeId);
+      }
+      return next;
+    });
+  }, []);
 
-  const selectedNode = useMemo(() => {
-    if (!state.focusedNodeId) return null;
-    return state.tree.nodesById.get(state.focusedNodeId) ?? null;
-  }, [state.focusedNodeId, state.tree.nodesById]);
+  const handleStartEditing = useCallback(
+    (nodeId: string) => {
+      preEditTreeRef.current = state.tree;
+      setEditingNodeId(nodeId);
+    },
+    [state.tree],
+  );
+
+  const scrollToNode = useCallback((nodeId: string) => {
+    requestAnimationFrame(() => {
+      const el = containerRef.current?.querySelector(
+        `[data-form-node-id="${nodeId}"]`,
+      );
+      el?.scrollIntoView({ block: "nearest" });
+    });
+  }, []);
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (editingNodeId) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (preEditTreeRef.current) {
+            actions.setTree(preEditTreeRef.current);
+            preEditTreeRef.current = null;
+          }
+          setEditingNodeId(null);
+          containerRef.current?.focus();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          preEditTreeRef.current = null;
+          setEditingNodeId(null);
+          containerRef.current?.focus();
+        }
+        return;
+      }
+
+      let currentIndex = visibleNodes.findIndex(
+        (n: TreeNode) => n.id === state.focusedNodeId,
+      );
+      if (currentIndex === -1 && visibleNodes.length > 0) {
+        currentIndex = 0;
+      }
+
+      switch (e.key) {
+        case "ArrowDown": {
+          e.preventDefault();
+          const next = visibleNodes[currentIndex + 1];
+          if (next) {
+            if (e.shiftKey) {
+              actions.setVisibleNodesOverride(visibleNodes);
+              actions.selectNodeRange(next.id);
+            } else {
+              actions.selectNode(next.id);
+            }
+            scrollToNode(next.id);
+          }
+          break;
+        }
+        case "ArrowUp": {
+          e.preventDefault();
+          const prev = visibleNodes[currentIndex - 1];
+          if (prev) {
+            if (e.shiftKey) {
+              actions.setVisibleNodesOverride(visibleNodes);
+              actions.selectNodeRange(prev.id);
+            } else {
+              actions.selectNode(prev.id);
+            }
+            scrollToNode(prev.id);
+          }
+          break;
+        }
+        case "ArrowRight": {
+          e.preventDefault();
+          const node = currentIndex >= 0 ? visibleNodes[currentIndex] : null;
+          if (node && (node.type === "object" || node.type === "array")) {
+            if (collapsedIds.has(node.id)) {
+              setCollapsedIds((prev) => {
+                const next = new Set(prev);
+                next.delete(node.id);
+                return next;
+              });
+            } else if (node.children.length > 0) {
+              actions.selectNode(node.children[0].id);
+              scrollToNode(node.children[0].id);
+            }
+          }
+          break;
+        }
+        case "ArrowLeft": {
+          e.preventDefault();
+          const current = currentIndex >= 0 ? visibleNodes[currentIndex] : null;
+          if (!current) break;
+          const isContainer =
+            current.type === "object" || current.type === "array";
+          if (isContainer && !collapsedIds.has(current.id)) {
+            setCollapsedIds((prev) => {
+              const next = new Set(prev);
+              next.add(current.id);
+              return next;
+            });
+          } else if (current.parentId) {
+            const parentInVisible = visibleNodes.find(
+              (n: TreeNode) => n.id === current.parentId,
+            );
+            if (parentInVisible) {
+              actions.selectNode(parentInVisible.id);
+              scrollToNode(parentInVisible.id);
+            }
+          }
+          break;
+        }
+        case "Enter": {
+          e.preventDefault();
+          if (state.focusedNodeId) {
+            preEditTreeRef.current = state.tree;
+            actions.selectNode(state.focusedNodeId);
+            setEditingNodeId(state.focusedNodeId);
+          }
+          break;
+        }
+        case "a": {
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            const ids = computeSelectAllIds(
+              state.tree,
+              state.focusedNodeId,
+              state.selectedNodeIds,
+            );
+            if (ids) {
+              actions.setSelection(
+                state.focusedNodeId,
+                ids,
+                state.focusedNodeId,
+              );
+            }
+          }
+          break;
+        }
+        case "Escape": {
+          e.preventDefault();
+          if (state.selectedNodeIds.size > 1 && state.focusedNodeId) {
+            actions.selectNode(state.focusedNodeId);
+          } else {
+            actions.setSelection(null, new Set<string>(), null);
+          }
+          break;
+        }
+        case "Delete":
+        case "Backspace": {
+          e.preventDefault();
+          const { newTree, nextFocusId } = deleteSelectedNodes(
+            state.tree,
+            state.selectedNodeIds,
+            visibleNodes,
+          );
+          if (newTree === state.tree) break;
+          actions.setTree(newTree);
+          if (nextFocusId) {
+            actions.selectNode(nextFocusId);
+          } else {
+            actions.setSelection(null, new Set<string>(), null);
+          }
+          break;
+        }
+      }
+    },
+    [
+      visibleNodes,
+      state.focusedNodeId,
+      state.selectedNodeIds,
+      editingNodeId,
+      collapsedIds,
+      scrollToNode,
+      state.tree,
+      actions,
+    ],
+  );
 
   return (
     <div
       className={className}
       style={{
-        height: "100%",
-        overflow: "auto",
         backgroundColor: "var(--vy-bg, #1e1e1e)",
+        color: "var(--vy-text, #cccccc)",
+        height: "100%",
         fontFamily: "var(--vy-font, monospace)",
-        fontSize: 12,
-        color: "var(--vy-text, #ccc)",
+        display: "flex",
+        flexDirection: "column",
       }}
     >
-      {selectedNode ? (
-        <NodeEditor key={selectedNode.id} node={selectedNode} />
-      ) : (
-        <div
-          style={{
-            padding: 16,
-            color: "var(--vy-text-dim, #666)",
-            textAlign: "center",
-          }}
-        >
-          Select a node to edit
-        </div>
-      )}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          padding: "4px 8px",
+          borderBottom: "1px solid var(--vy-border, #333333)",
+          backgroundColor: "var(--vy-bg, #1e1e1e)",
+          flexShrink: 0,
+        }}
+      >
+        <Breadcrumbs />
+      </div>
+      <div
+        ref={containerRef}
+        data-form-container
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onFocus={() => setIsFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsFocused(false);
+          }
+        }}
+        style={{
+          flex: 1,
+          overflow: "auto",
+          outline: "none",
+        }}
+      >
+        <FormField
+          node={displayNode}
+          schema={state.schema}
+          rootSchema={rootSchema}
+          depth={0}
+          showDescriptions={showDescriptions}
+          showCounts={showCounts}
+          editingNodeId={editingNodeId}
+          collapsedIds={collapsedIds}
+          maxKeyLength={maxKeyLength}
+          maxDepth={maxDepth}
+          isFocused={isFocused}
+          dragState={dragState}
+          onSelect={handleSelect}
+          onToggleCollapse={handleToggleCollapse}
+          onStartEditing={handleStartEditing}
+          onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
+          onDragEnd={handleDragEnd}
+          onDrop={handleDrop}
+        />
+      </div>
     </div>
   );
 }
