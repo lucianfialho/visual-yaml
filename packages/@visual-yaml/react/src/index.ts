@@ -12,6 +12,7 @@ export {
   type ContextMenuEntry,
 } from "./context-menu";
 export { DiffView, type DiffViewProps } from "./diff-view";
+export { FormView, type FormViewProps } from "./form-view";
 export {
   useStudio,
   StudioContext,
