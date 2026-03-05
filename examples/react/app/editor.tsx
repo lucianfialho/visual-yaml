@@ -1,7 +1,38 @@
+"use client";
+
 import { useState, useCallback, useEffect, useRef } from "react";
-import type { YamlValue, YamlSchema } from "@visual-yaml/react";
-import { YamlEditor, DiffView } from "@visual-yaml/react";
+import type { YamlValue, YamlSchema } from "@visual-yaml/core";
 import { resolveSchema } from "@visual-yaml/core";
+import { YamlEditor, DiffView } from "@visual-yaml/react";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectTrigger,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DialogFooter,
+  DialogClose,
+} from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import {
+  FolderOpen,
+  ClipboardPaste,
+  Download,
+  Copy,
+  Settings,
+  PanelLeftClose,
+  PanelLeft,
+  X,
+} from "lucide-react";
 
 type ViewMode = "tree" | "diff" | "raw";
 
@@ -153,7 +184,11 @@ const samples: { name: string; filename: string; data: YamlValue }[] = [
   },
 ];
 
-export function App() {
+export function Editor({
+  defaultSidebarOpen,
+}: {
+  defaultSidebarOpen: boolean;
+}) {
   const [activeSample, setActiveSample] = useState(samples[0].filename);
   const [yamlValue, setYamlValue] = useState<YamlValue>(samples[0].data);
   const [viewMode, setViewMode] = useState<ViewMode>("tree");
@@ -161,7 +196,7 @@ export function App() {
   const [filename, setFilename] = useState(samples[0].filename);
   const [originalYaml, setOriginalYaml] = useState<YamlValue>(samples[0].data);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(defaultSidebarOpen);
   const [treeShowValues, setTreeShowValues] = useState(false);
   const [treeShowCounts, setTreeShowCounts] = useState(false);
   const [editorShowDescriptions, setEditorShowDescriptions] = useState(false);
@@ -171,6 +206,8 @@ export function App() {
   );
   const [rawError, setRawError] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [pasteDialogOpen, setPasteDialogOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
   const dropRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -200,22 +237,36 @@ export function App() {
     }
   }, []);
 
-  const handleSampleChange = useCallback(
-    (e: React.ChangeEvent<HTMLSelectElement>) => {
-      const fname = e.target.value;
-      const sample = samples.find((s) => s.filename === fname);
-      if (sample) {
-        setActiveSample(fname);
-        setFilename(fname);
-        setYamlValue(sample.data);
-        setOriginalYaml(structuredClone(sample.data));
-        setSchema(null);
-        setRawText(JSON.stringify(sample.data, null, 2));
-        setRawError(null);
-      }
-    },
-    [],
-  );
+  const handleSampleChange = useCallback((fname: string) => {
+    const sample = samples.find((s) => s.filename === fname);
+    if (sample) {
+      setActiveSample(fname);
+      setFilename(fname);
+      setYamlValue(sample.data);
+      setOriginalYaml(structuredClone(sample.data));
+      setSchema(null);
+      setRawText(JSON.stringify(sample.data, null, 2));
+      setRawError(null);
+    }
+  }, []);
+
+  const handlePaste = useCallback(async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      loadYaml(text, "pasted.yaml");
+    } catch {
+      setPasteText("");
+      setPasteDialogOpen(true);
+    }
+  }, [loadYaml]);
+
+  const handlePasteSubmit = useCallback(() => {
+    if (pasteText.trim()) {
+      loadYaml(pasteText, "pasted.yaml");
+    }
+    setPasteDialogOpen(false);
+    setPasteText("");
+  }, [pasteText, loadYaml]);
 
   const handleDownload = useCallback(() => {
     const text = JSON.stringify(yamlValue, null, 2);
@@ -231,7 +282,9 @@ export function App() {
   const handleCopyYaml = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(JSON.stringify(yamlValue, null, 2));
-    } catch {}
+    } catch {
+      // clipboard API may not be available
+    }
   }, [yamlValue]);
 
   const handleRawChange = useCallback((newText: string) => {
@@ -248,7 +301,7 @@ export function App() {
   useEffect(() => {
     const el = dropRef.current;
     if (!el) return;
-    function handleDragOverEvt(e: DragEvent) {
+    function handleDragOver(e: DragEvent) {
       if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
       setIsDragOver(true);
@@ -273,62 +326,22 @@ export function App() {
         reader.readAsText(file);
       }
     }
-    el.addEventListener("dragover", handleDragOverEvt);
+    el.addEventListener("dragover", handleDragOver);
     el.addEventListener("dragleave", handleDragLeave);
     el.addEventListener("drop", handleDrop);
     return () => {
-      el.removeEventListener("dragover", handleDragOverEvt);
+      el.removeEventListener("dragover", handleDragOver);
       el.removeEventListener("dragleave", handleDragLeave);
       el.removeEventListener("drop", handleDrop);
     };
   }, [loadYaml]);
 
-  const toolbarBtnStyle: React.CSSProperties = {
-    background: "none",
-    border: "none",
-    color: "#888",
-    cursor: "pointer",
-    padding: "4px 8px",
-    fontSize: 12,
-    fontFamily: "var(--vy-font, monospace)",
-  };
-
   return (
-    <div
-      ref={dropRef}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100vh",
-        position: "relative",
-        backgroundColor: "#1e1e1e",
-        color: "#ccc",
-        fontFamily: "system-ui, -apple-system, sans-serif",
-      }}
-    >
+    <div ref={dropRef} className="flex flex-col h-screen relative">
       {isDragOver && (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 50,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "rgba(0,0,0,0.6)",
-            pointerEvents: "none",
-          }}
-        >
-          <div
-            style={{
-              border: "2px dashed #007acc",
-              borderRadius: 8,
-              padding: "24px 32px",
-            }}
-          >
-            <span
-              style={{ color: "#ccc", fontSize: 16, fontFamily: "monospace" }}
-            >
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 pointer-events-none">
+          <div className="border-2 border-dashed border-primary rounded-lg p-8">
+            <span className="text-foreground text-lg font-mono">
               Drop YAML file here
             </span>
           </div>
@@ -336,72 +349,44 @@ export function App() {
       )}
 
       {parseError && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "4px 12px",
-            fontSize: 12,
-            backgroundColor: "#4a1e1e",
-            color: "#f44747",
-            borderBottom: "1px solid #333",
-            flexShrink: 0,
-          }}
-        >
+        <div className="flex items-center justify-between px-3 py-1.5 text-xs bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400 border-b border-border shrink-0">
           <span>{parseError}</span>
-          <button
-            onClick={() => setParseError(null)}
-            style={{ ...toolbarBtnStyle, color: "#f44747" }}
-          >
-            ✕
+          <button onClick={() => setParseError(null)}>
+            <X className="h-3 w-3" />
           </button>
         </div>
       )}
 
       {/* Toolbar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "0 12px",
-          height: 40,
-          borderBottom: "1px solid #333",
-          backgroundColor: "#252526",
-          flexShrink: 0,
-        }}
-      >
-        <button
+      <div className="flex items-center gap-2 px-4 h-11 border-b border-border bg-background shrink-0">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="hidden md:inline-flex h-7 w-7"
           onClick={() => setSidebarOpen((v) => !v)}
-          style={toolbarBtnStyle}
           title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
         >
-          {sidebarOpen ? "◧" : "◨"}
-        </button>
-        <select
-          value={activeSample}
-          onChange={handleSampleChange}
-          style={{
-            background: "#3c3c3c",
-            border: "1px solid #555",
-            borderRadius: 3,
-            color: "#ccc",
-            padding: "3px 8px",
-            fontSize: 12,
-            fontFamily: "monospace",
-            cursor: "pointer",
-          }}
-        >
-          {samples.map((s) => (
-            <option key={s.filename} value={s.filename}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-
-        <div style={{ width: 1, height: 20, backgroundColor: "#555" }} />
-
+          {sidebarOpen ? (
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          ) : (
+            <PanelLeft className="h-3.5 w-3.5" />
+          )}
+        </Button>
+        <Select value={activeSample} onValueChange={handleSampleChange}>
+          <SelectTrigger size="sm" className="text-xs">
+            <span data-slot="select-value">
+              {samples.find((s) => s.filename === activeSample)?.name ??
+                samples[0].name}
+            </span>
+          </SelectTrigger>
+          <SelectContent position="popper">
+            {samples.map((s) => (
+              <SelectItem key={s.filename} value={s.filename}>
+                {s.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <input
           ref={fileInputRef}
           type="file"
@@ -418,192 +403,127 @@ export function App() {
             }
             e.target.value = "";
           }}
-          style={{ display: "none" }}
+          className="hidden"
         />
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          style={toolbarBtnStyle}
-          title="Open file"
-        >
-          Open
-        </button>
-        <button
-          onClick={handleDownload}
-          style={toolbarBtnStyle}
-          title="Download"
-        >
-          Download
-        </button>
-        <button onClick={handleCopyYaml} style={toolbarBtnStyle} title="Copy">
-          Copy
-        </button>
-
-        {/* View mode toggle */}
-        <div
-          style={{
-            marginLeft: "auto",
-            display: "flex",
-            border: "1px solid #555",
-            borderRadius: 3,
-            overflow: "hidden",
+        <div className="hidden md:flex items-center gap-2">
+          <div className="w-px h-5 bg-border" />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={() => fileInputRef.current?.click()}
+            title="Open file"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={handlePaste}
+            title="Paste YAML"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={handleDownload}
+            title="Download"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={handleCopyYaml}
+            title="Copy YAML"
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+        <ToggleGroup
+          type="single"
+          value={viewMode}
+          onValueChange={(v) => {
+            if (v) setViewMode(v as ViewMode);
           }}
+          variant="outline"
+          size="sm"
+          className="ml-auto"
         >
           {VIEW_MODES.map((m) => (
-            <button
-              key={m.id}
-              onClick={() => setViewMode(m.id)}
-              style={{
-                ...toolbarBtnStyle,
-                backgroundColor: viewMode === m.id ? "#094771" : "transparent",
-                color: viewMode === m.id ? "#ccc" : "#888",
-                borderRadius: 0,
-              }}
-            >
+            <ToggleGroupItem key={m.id} value={m.id} className="text-xs px-3">
               {m.label}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
-
-        {/* Settings */}
-        <details style={{ position: "relative" }}>
-          <summary
-            style={{
-              cursor: "pointer",
-              color: "#888",
-              fontSize: 12,
-              listStyle: "none",
-              padding: "4px 8px",
-            }}
-          >
-            ⚙
-          </summary>
-          <div
-            style={{
-              position: "absolute",
-              right: 0,
-              top: "calc(100% + 4px)",
-              backgroundColor: "#252526",
-              border: "1px solid #454545",
-              borderRadius: 4,
-              padding: 12,
-              zIndex: 100,
-              minWidth: 200,
-              boxShadow: "0 4px 12px rgba(0,0,0,0.5)",
-            }}
-          >
-            <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                marginBottom: 8,
-                color: "#ccc",
-              }}
-            >
-              Settings
+        </ToggleGroup>
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="ghost" size="icon" className="h-7 w-7">
+              <Settings className="h-3.5 w-3.5" />
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Settings</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div>
+                <h4 className="text-sm font-medium mb-2">Tree</h4>
+                <div className="space-y-2 pl-2">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="tree-values">Values</Label>
+                    <Switch
+                      id="tree-values"
+                      checked={treeShowValues}
+                      onCheckedChange={setTreeShowValues}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="tree-counts">Property counts</Label>
+                    <Switch
+                      id="tree-counts"
+                      checked={treeShowCounts}
+                      onCheckedChange={setTreeShowCounts}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div>
+                <h4 className="text-sm font-medium mb-2">Editor</h4>
+                <div className="space-y-2 pl-2">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="editor-descriptions">Descriptions</Label>
+                    <Switch
+                      id="editor-descriptions"
+                      checked={editorShowDescriptions}
+                      onCheckedChange={setEditorShowDescriptions}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="editor-counts">Property counts</Label>
+                    <Switch
+                      id="editor-counts"
+                      checked={editorShowCounts}
+                      onCheckedChange={setEditorShowCounts}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
-            <div style={{ fontSize: 11, color: "#aaa", marginBottom: 4 }}>
-              Tree
-            </div>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 11,
-                color: "#ccc",
-                marginBottom: 4,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={treeShowValues}
-                onChange={(e) => setTreeShowValues(e.target.checked)}
-              />
-              Values
-            </label>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 11,
-                color: "#ccc",
-                marginBottom: 8,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={treeShowCounts}
-                onChange={(e) => setTreeShowCounts(e.target.checked)}
-              />
-              Property counts
-            </label>
-            <div style={{ fontSize: 11, color: "#aaa", marginBottom: 4 }}>
-              Editor
-            </div>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 11,
-                color: "#ccc",
-                marginBottom: 4,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={editorShowDescriptions}
-                onChange={(e) => setEditorShowDescriptions(e.target.checked)}
-              />
-              Descriptions
-            </label>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 11,
-                color: "#ccc",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={editorShowCounts}
-                onChange={(e) => setEditorShowCounts(e.target.checked)}
-              />
-              Property counts
-            </label>
-          </div>
-        </details>
+          </DialogContent>
+        </Dialog>
       </div>
 
       {/* Editor */}
-      <div style={{ flex: 1, minHeight: 0 }}>
+      <div className="flex-1 min-h-0">
         {viewMode === "raw" ? (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              height: "100%",
-              backgroundColor: "#1e1e1e",
-            }}
-          >
+          <div className="flex flex-col h-full bg-background">
             {rawError && (
-              <div
-                style={{
-                  padding: "4px 12px",
-                  fontSize: 12,
-                  backgroundColor: "#4a1e1e",
-                  color: "#f44747",
-                  borderBottom: "1px solid #333",
-                  flexShrink: 0,
-                }}
-              >
+              <div className="px-3 py-1.5 text-xs bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400 border-b border-border shrink-0">
                 {rawError}
               </div>
             )}
@@ -611,19 +531,7 @@ export function App() {
               value={rawText}
               onChange={(e) => handleRawChange(e.target.value)}
               spellCheck={false}
-              style={{
-                flex: 1,
-                width: "100%",
-                backgroundColor: "transparent",
-                color: "#ccc",
-                fontFamily: "monospace",
-                fontSize: 13,
-                padding: 16,
-                resize: "none",
-                outline: "none",
-                border: "none",
-                lineHeight: 1.6,
-              }}
+              className="flex-1 w-full bg-transparent text-foreground font-mono text-sm p-4 resize-none outline-none border-none leading-relaxed"
             />
           </div>
         ) : viewMode === "diff" ? (
@@ -640,26 +548,49 @@ export function App() {
             sidebarOpen={sidebarOpen}
             style={
               {
-                "--vy-bg": "#1e1e1e",
-                "--vy-bg-panel": "#252526",
-                "--vy-bg-hover": "#2a2d2e",
-                "--vy-bg-selected": "#2a5a1e",
-                "--vy-bg-selected-muted": "#2a2d2e",
-                "--vy-text": "#cccccc",
-                "--vy-text-muted": "#888888",
-                "--vy-text-dim": "#666666",
-                "--vy-border": "#333333",
-                "--vy-input-bg": "#3c3c3c",
-                "--vy-input-border": "#555555",
-                "--vy-accent": "#007acc",
-                "--vy-accent-muted": "#094771",
-                "--vy-font":
-                  "'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace",
+                "--vy-bg": "var(--background)",
+                "--vy-bg-panel": "var(--background)",
+                "--vy-bg-hover": "var(--accent)",
+                "--vy-bg-selected": "var(--primary)",
+                "--vy-bg-selected-muted": "var(--accent)",
+                "--vy-text-selected": "var(--primary-foreground)",
+                "--vy-border": "var(--border)",
+                "--vy-border-subtle": "var(--border)",
+                "--vy-text": "var(--foreground)",
+                "--vy-text-muted": "var(--muted-foreground)",
+                "--vy-text-dim": "var(--muted-foreground)",
+                "--vy-text-dimmer": "var(--muted-foreground)",
+                "--vy-input-bg": "var(--input)",
+                "--vy-input-border": "var(--border)",
+                "--vy-accent": "var(--primary)",
+                "--vy-accent-muted": "var(--accent)",
+                "--vy-font": "var(--font-mono)",
               } as React.CSSProperties
             }
           />
         )}
       </div>
+
+      <Dialog open={pasteDialogOpen} onOpenChange={setPasteDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Paste YAML</DialogTitle>
+          </DialogHeader>
+          <textarea
+            value={pasteText}
+            onChange={(e) => setPasteText(e.target.value)}
+            placeholder="Paste your YAML here..."
+            spellCheck={false}
+            className="min-h-[200px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm font-mono resize-none outline-none"
+          />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="ghost">Cancel</Button>
+            </DialogClose>
+            <Button onClick={handlePasteSubmit}>Load</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
