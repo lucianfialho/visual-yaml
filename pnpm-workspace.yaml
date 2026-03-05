@@ -1,0 +1,8 @@
+packages:
+  - packages/@visual-yaml/*
+  - packages/@internal/*
+  - apps/*
+  - examples/*
+
+ignoredBuiltDependencies:
+  - esbuild
