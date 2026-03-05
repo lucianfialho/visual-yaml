@@ -65,13 +65,17 @@ function getCollectionStyle(
   return "block";
 }
 
-function getComment(node: YAMLNode | Pair | null | undefined): string | undefined {
+function getComment(
+  node: YAMLNode | Pair | null | undefined,
+): string | undefined {
   if (!node) return undefined;
   const cb = (node as YAMLNode).commentBefore;
   return cb ? cb.trim() : undefined;
 }
 
-function getInlineComment(node: YAMLNode | Pair | null | undefined): string | undefined {
+function getInlineComment(
+  node: YAMLNode | Pair | null | undefined,
+): string | undefined {
   if (!node) return undefined;
   const c = (node as YAMLNode).comment;
   return c ? c.trim() : undefined;
@@ -219,7 +223,12 @@ function buildNodeFromValue(
   const id = generateId();
   const type = getNodeType(value);
 
-  if (type === "object" && value !== null && typeof value === "object" && !Array.isArray(value)) {
+  if (
+    type === "object" &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
     const node: TreeNode = {
       id,
       key,
@@ -248,7 +257,9 @@ function buildNodeFromValue(
     };
     for (let i = 0; i < value.length; i++) {
       const childPath = path === "/" ? `/${i}` : `${path}/${i}`;
-      node.children.push(buildNodeFromValue(value[i], String(i), childPath, id));
+      node.children.push(
+        buildNodeFromValue(value[i], String(i), childPath, id),
+      );
     }
     return node;
   }
@@ -275,6 +286,7 @@ function collectNodes(node: TreeNode, map: Map<string, TreeNode>): void {
  * Parse a YAML string into a TreeState, preserving comments and style hints.
  */
 export function fromYaml(yamlString: string): TreeState {
+  idCounter = 0;
   const doc = parseDocument(yamlString, { keepSourceTokens: true });
   const root = buildNodeFromYAMLNode(doc.contents, "/", "/", null);
   // Top-level document comment
@@ -291,6 +303,7 @@ export function fromYaml(yamlString: string): TreeState {
  * Parse a plain JS value into a TreeState (no YAML-specific metadata).
  */
 export function fromValue(value: YamlValue): TreeState {
+  idCounter = 0;
   const root = buildNodeFromValue(value, "/", "/", null);
   const nodesById = new Map<string, TreeNode>();
   collectNodes(root, nodesById);
