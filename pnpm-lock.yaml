@@ -41,6 +41,9 @@ importers:
 
   examples/react:
     dependencies:
+      '@visual-yaml/core':
+        specifier: workspace:*
+        version: link:../../packages/@visual-yaml/core
       '@visual-yaml/react':
         specifier: workspace:*
         version: link:../../packages/@visual-yaml/react
