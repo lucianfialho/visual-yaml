@@ -1,0 +1,43 @@
+{
+  "name": "@visual-yaml/core",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Headless core for visual-yaml — the visual YAML editor. Schema-aware, comment-preserving, embeddable, extensible.",
+  "keywords": [
+    "yaml",
+    "editor",
+    "tree",
+    "schema",
+    "visual"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{ts,tsx}\""
+  },
+  "dependencies": {
+    "yaml": "^2.7.1"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.1",
+    "typescript": "5.9.3"
+  }
+}
